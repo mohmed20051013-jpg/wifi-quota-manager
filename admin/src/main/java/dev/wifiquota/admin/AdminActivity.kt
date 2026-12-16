@@ -63,6 +63,7 @@ class AdminActivity : ComponentActivity() {
         var amount by remember(lock) { mutableStateOf("") }
         var unit by remember(lock) { mutableStateOf(TokenManager.Unit.MB) }
         var action by remember(lock) { mutableStateOf(TokenManager.Action.ADD) }
+        var minutes by remember(lock) { mutableStateOf("60") }
         var confirmRelease by remember(lock) { mutableStateOf(false) }
         var counterText by remember(lock) { mutableStateOf("") }
         LaunchedEffect(scanned, loggedIn) {
@@ -118,11 +119,26 @@ class AdminActivity : ComponentActivity() {
             }
             if (selected.isNotBlank()) Glass("إصدار كود أوفلاين", "الكود صالح للجهاز المحدد فقط. بعد استخدام كود أحدث لا يمكن استخدام الأكواد الأقدم.") {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val labels = mapOf(TokenManager.Action.ADD to "تمديد", TokenManager.Action.RESET to "إعادة ضبط", TokenManager.Action.RELEASE to "إلغاء الحماية")
+                    val labels = mapOf(TokenManager.Action.ADD to "تمديد", TokenManager.Action.RESET to "إعادة ضبط",
+                        TokenManager.Action.PAUSE to "إيقاف مؤقت", TokenManager.Action.RELEASE to "إلغاء الحماية")
                     TokenManager.Action.entries.forEach { item -> FilterChip(action == item, { action = item; token = ""; showQr = false },
                         label = { Text(labels.getValue(item), style = MaterialTheme.typography.labelSmall) }) }
                 }
-                if (action != TokenManager.Action.RELEASE) AmountFields(amount, { amount = it }, unit, { unit = it })
+                when (action) {
+                    TokenManager.Action.ADD, TokenManager.Action.RESET -> AmountFields(amount, { amount = it }, unit, { unit = it })
+                    TokenManager.Action.PAUSE -> {
+                        Input("مدة الإيقاف بالدقائق", minutes, { minutes = digits(it).take(5) }, Icons.Rounded.Tune,
+                            androidx.compose.ui.text.input.KeyboardType.Number, ltr = true)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(30L, 60L, 180L, 720L).forEach { value ->
+                                FilterChip(minutes == value.toString(), { minutes = value.toString() },
+                                    label = { Text(if (value >= 60) "${value / 60} ساعة" else "$value دقيقة", style = MaterialTheme.typography.labelSmall) })
+                            }
+                        }
+                    }
+                    else -> Text("إلغاء الحماية يوقف المراقبة والحجب حتى يعيد المشرف تفعيلهما بكوده.", color = Mist,
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 var advanced by remember { mutableStateOf(false) }
                 if (advanced) Input("آخر رقم مقبول على الجهاز (اختياري)", counterText, { counterText = digits(it).take(19) }, Icons.Rounded.Numbers,
                     androidx.compose.ui.text.input.KeyboardType.Number, ltr = true)
@@ -132,7 +148,9 @@ class AdminActivity : ComponentActivity() {
                     val floor = counterText.toLongOrNull() ?: 0L
                     if (counterText.isNotBlank() && floor <= 0L) { busy = false; notice = "أدخل رقم عداد صحيحًا."; return }
                     scope.launch {
-                        token = withContext(Dispatchers.IO) { runCatching { db.issue(selected, action, amount, unit, floor) }.getOrDefault("") }
+                        token = withContext(Dispatchers.IO) {
+                            runCatching { db.issue(selected, action, amount, unit, minutes.toLongOrNull() ?: 0L, floor) }.getOrDefault("")
+                        }
                         busy = false
                         notice = if (token.isNotEmpty()) "تم إصدار الكود." else "تعذّر إصدار الكود. تحقق من حجم الباقة ورقم العداد."
                     }
@@ -141,7 +159,7 @@ class AdminActivity : ComponentActivity() {
                     if (action == TokenManager.Action.RELEASE) confirmRelease = true else generate()
                 }
                 if (confirmRelease) AlertDialog(onDismissRequest = { confirmRelease = false },
-                    title = { Text("إلغاء حماية الجهاز؟") }, text = { Text("عند استخدام الكود، ستتوقف المراقبة ويُرفع حظر الشبكة المستهدفة. لا يحذف هذا صفة Device Owner.") },
+                    title = { Text("إلغاء حماية الجهاز؟") }, text = { Text("عند استخدام الكود تتوقف المراقبة ويُرفع الحجب، ويبقى ذلك حتى يعيد المشرف التفعيل بكوده.") },
                     confirmButton = { TextButton(onClick = { confirmRelease = false; generate() }) { Text("توليد الكود") } },
                     dismissButton = { TextButton(onClick = { confirmRelease = false }) { Text("رجوع") } })
                 if (token.isNotBlank()) {
@@ -191,11 +209,13 @@ private class AdminStore(context: android.content.Context) {
         if (existing != null) return existing == record
         return database.edit().putStringSet("device_ids", devices().toSet() + pair.deviceId).putString("pair_${pair.deviceId}", record).commit()
     }
-    @Synchronized fun issue(id: String, action: TokenManager.Action, amount: String, unit: TokenManager.Unit, floor: Long): String {
+    @Synchronized fun issue(id: String, action: TokenManager.Action, amount: String, unit: TokenManager.Unit,
+                            minutes: Long, floor: Long): String {
         val pair = database.getString("pair_$id", null)?.let(TokenManager::importPairing) ?: return ""
         val key = "issued_$id"
         val next = Math.addExact(maxOf(floor, database.getLong(key, 0L)), 1L)
-        val code = TokenManager.generate(pair.secret, pair.deviceId, action, amount, unit, next)
+        val code = if (action == TokenManager.Action.PAUSE) TokenManager.pause(pair.secret, pair.deviceId, minutes, next)
+        else TokenManager.generate(pair.secret, pair.deviceId, action, amount, unit, next)
         return if (database.edit().putLong(key, next).commit()) code else ""
     }
 }

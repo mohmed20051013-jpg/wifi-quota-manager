@@ -1,7 +1,12 @@
 package dev.wifiquota.shared
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -52,6 +57,8 @@ val Gold = Color(0xFFFFCC77)
 val Orange = Color(0xFFFFAD67)
 val Rose = Color(0xFFFF607E)
 val Aqua = Color(0xFF68E8D0)
+val Mint = Color(0xFF4CE0A0)
+val Royal = Color(0xFF5B8CFF)
 private val theme = darkColorScheme(primary = Lilac, onPrimary = Color(0xFF250E53), secondary = Gold,
     background = Ink, onBackground = Color(0xFFF6F3FF), surface = Color(0xFF1A2040), onSurface = Color(0xFFF6F3FF), error = Rose)
 
@@ -117,19 +124,50 @@ fun QuotaApp(title: String, tag: String, icon: ImageVector, content: @Composable
     { change(digits(it).take(5)) }, Icons.Rounded.Lock, KeyboardType.NumberPassword, secret = true, ltr = true)
 
 @Composable fun AmountFields(value: String, change: (String) -> Unit, unit: TokenManager.Unit, unitChange: (TokenManager.Unit) -> Unit) {
-    Input("حجم الباقة", value, { change(it.take(22)) }, Icons.Rounded.DataUsage, KeyboardType.Decimal, ltr = true)
+    Input("الحجم", value, { change(it.take(22)) }, Icons.Rounded.DataUsage, KeyboardType.Decimal, ltr = true)
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         TokenManager.Unit.entries.forEach { item -> FilterChip(selected = unit == item, onClick = { unitChange(item) },
             label = { Text(if (item == TokenManager.Unit.MB) "ميجابايت (MB)" else "جيجابايت (GB)") }) }
     }
 }
 
+/** Small colored status chip used for permissions and blocking state. */
+@Composable fun StatusPill(text: String, color: Color) {
+    Box(Modifier.background(color.copy(alpha = .16f), RoundedCornerShape(50)).border(1.dp, color.copy(alpha = .5f), RoundedCornerShape(50))
+        .padding(horizontal = 12.dp, vertical = 5.dp)) {
+        Text(text, color = color, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** One permission line: label, current state, and the button that asks for it. */
+@Composable fun PermissionRow(label: String, detail: String, granted: Boolean, action: () -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            StatusPill(if (granted) "ممنوح" else "مطلوب", if (granted) Mint else Orange)
+        }
+        Text(detail, color = Mist, style = MaterialTheme.typography.bodySmall)
+        ActionButton(if (granted) "فتح الإعداد للتأكد" else "منح الصلاحية", Icons.Rounded.Tune, accent = if (granted) Mint else Gold, action = action)
+    }
+}
+
+/**
+ * Animated remaining-quota gauge. Green and blue while the plan is healthy, orange at 80% used,
+ * a pulsing red glow once the balance is spent.
+ */
 @Composable fun Gauge(total: Long, remaining: Long) {
     val portion = if (total > 0L) (remaining.toDouble() / total).coerceIn(0.0, 1.0).toFloat() else 0f
     val animated by animateFloatAsState(portion, tween(750), label = "quota progress")
     val exhausted = remaining == 0L
-    val warning = remaining.toDouble() / total.coerceAtLeast(1) <= .2
-    val accent = when { exhausted -> Rose; warning -> Orange; else -> Aqua }
+    val warning = !exhausted && portion <= .2f
+    val colors = when {
+        exhausted -> listOf(Rose, Color(0xFFFF9DB0), Rose)
+        warning -> listOf(Orange, Gold, Orange)
+        else -> listOf(Mint, Royal, Aqua)
+    }
+    val glow by rememberInfiniteTransition(label = "glow").animateFloat(
+        if (exhausted) 0.18f else 0f, if (exhausted) 0.65f else 0f,
+        infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Reverse), label = "glow strength")
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Box(Modifier.size(220.dp).semantics { progressBarRangeInfo = ProgressBarRangeInfo(portion, 0f..1f) }, contentAlignment = Alignment.Center) {
             Canvas(Modifier.fillMaxSize()) {
@@ -137,17 +175,21 @@ fun QuotaApp(title: String, tag: String, icon: ImageVector, content: @Composable
                 val arcSize = Size(size.width - 2 * padding, size.height - 2 * padding)
                 val position = Offset(padding, padding)
                 val stroke = Stroke(12.dp.toPx(), cap = StrokeCap.Round)
-                drawCircle(Brush.radialGradient(listOf(accent.copy(alpha = .13f), Color.Transparent), radius = size.width / 2), size.width / 2)
+                if (exhausted) {
+                    drawCircle(Rose.copy(alpha = glow), size.width / 2)
+                    drawCircle(Brush.radialGradient(listOf(Rose.copy(alpha = glow * .7f), Color.Transparent), radius = size.width / 2), size.width / 2)
+                } else {
+                    drawCircle(Brush.radialGradient(listOf(colors.first().copy(alpha = .13f), Color.Transparent), radius = size.width / 2), size.width / 2)
+                }
                 drawArc(Color(0xFF3E4A73), 135f, 270f, false, position, arcSize, style = stroke)
                 if (exhausted) {
                     drawArc(Rose.copy(alpha = .23f), 135f, 270f, false, position, arcSize, style = Stroke(23.dp.toPx(), cap = StrokeCap.Round))
                     drawArc(Rose, 135f, 270f, false, position, arcSize, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
-                } else drawArc(Brush.sweepGradient(listOf(accent, if (warning) Gold else Color(0xFF6B8CFF), accent)),
-                    135f, 270f * animated, false, position, arcSize, style = stroke)
+                } else drawArc(Brush.sweepGradient(colors), 135f, 270f * animated, false, position, arcSize, style = stroke)
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("متبقي", color = Mist, style = MaterialTheme.typography.labelLarge)
-                Text(formatBytes(remaining), color = accent, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.headlineMedium)
+                Text(formatBytes(remaining), color = colors.first(), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.headlineMedium)
                 Text("من ${formatBytes(total)}", color = Mist, style = MaterialTheme.typography.bodySmall)
             }
         }

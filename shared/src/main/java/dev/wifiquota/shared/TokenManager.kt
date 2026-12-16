@@ -13,7 +13,7 @@ import javax.crypto.spec.SecretKeySpec
 /** A signed, authenticated command. The payload is readable, not encrypted. */
 object TokenManager {
     enum class Unit { MB, GB }
-    enum class Action(val code: Byte) { ADD(1), RESET(2), RELEASE(3) }
+    enum class Action(val code: Byte) { ADD(1), RESET(2), RELEASE(3), PAUSE(4) }
     enum class Error { INVALID_CODE, BAD_SIGNATURE, WRONG_DEVICE, REUSED_COUNTER }
     data class Command(val deviceId: String, val action: Action, val megabytes: Long, val counter: Long)
     data class Pairing(val deviceId: String, val secret: ByteArray)
@@ -24,6 +24,8 @@ object TokenManager {
 
     const val BYTES_PER_MB = 1_048_576L
     const val MAX_MB = 1_048_576L
+    /** A pause code carries minutes in the amount field; a week is the ceiling. */
+    const val MAX_PAUSE_MINUTES = 10_080L
     private const val KEY_BYTES = 32
     private const val PAYLOAD_BYTES = 50
     private val ids = Regex("[0-9a-f]{32}")
@@ -63,7 +65,12 @@ object TokenManager {
     }
 
     fun generate(secret: ByteArray, deviceId: String, action: Action, amount: String, unit: Unit, counter: Long): String =
-        generate(secret, Command(deviceId, action, if (action == Action.RELEASE) 0 else toMegabytes(amount, unit), counter))
+        generate(secret, Command(deviceId, action,
+            if (action == Action.ADD || action == Action.RESET) toMegabytes(amount, unit) else 0L, counter))
+
+    /** A pause command carries whole minutes of suspended blocking. */
+    fun pause(secret: ByteArray, deviceId: String, minutes: Long, counter: Long): String =
+        generate(secret, Command(deviceId, Action.PAUSE, minutes, counter))
 
     fun generate(secret: ByteArray, command: Command): String {
         require(secret.size == KEY_BYTES && valid(command))
@@ -92,8 +99,11 @@ object TokenManager {
         return Result.Valid(command)
     }
 
-    private fun valid(command: Command) = ids.matches(command.deviceId) && command.counter > 0 &&
-        if (command.action == Action.RELEASE) command.megabytes == 0L else command.megabytes in 1..MAX_MB
+    private fun valid(command: Command) = ids.matches(command.deviceId) && command.counter > 0 && when (command.action) {
+        Action.ADD, Action.RESET -> command.megabytes in 1..MAX_MB
+        Action.RELEASE -> command.megabytes == 0L
+        Action.PAUSE -> command.megabytes in 1..MAX_PAUSE_MINUTES
+    }
 
     private fun decodeCanonical(text: String): ByteArray? = runCatching { decoder.decode(text) }.getOrNull()
         ?.takeIf { encoder.encodeToString(it) == text }

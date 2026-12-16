@@ -43,6 +43,17 @@ class PinGuard(private val context: Context, private val preferences: SharedPref
         edit.putString("pin_salt", enc.encodeToString(salt))
             .putString("pin_hash", enc.encodeToString(hash(pin, salt))).commit()
     }
+    /** Recovery path only: the caller has already proven the recovery code. */
+    fun reset(pin: String): Boolean = synchronized(mutex) {
+        if (!format.matches(pin)) return false
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val enc = Base64.getEncoder()
+        preferences.edit().putString("pin_salt", enc.encodeToString(salt))
+            .putString("pin_hash", enc.encodeToString(hash(pin, salt)))
+            .remove("pin_failures").remove("pin_until_wall").remove("pin_until_elapsed").remove("pin_boot")
+            .commit()
+    }
+
     fun verify(pin: String): Check = synchronized(mutex) {
         try {
             val elapsed = SystemClock.elapsedRealtime()

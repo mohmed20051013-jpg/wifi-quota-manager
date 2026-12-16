@@ -42,4 +42,12 @@ class TokenManagerTest {
         val release = TokenManager.generate(pair.secret, pair.deviceId, Action.RELEASE, "", Unit.MB, 8)
         assertEquals(Result.Valid(TokenManager.Command(pair.deviceId, Action.RELEASE, 0, 8)), TokenManager.verify(release, pair.secret, pair.deviceId, 7))
     }
+
+    @Test fun pauseCodeCarriesMinutesAndStaysDistinct() {
+        val pause = TokenManager.pause(pair.secret, pair.deviceId, 120, 5)
+        assertEquals(Result.Valid(TokenManager.Command(pair.deviceId, TokenManager.Action.PAUSE, 120, 5)),
+            TokenManager.verify(pause, pair.secret, pair.deviceId, 4))
+        assertTrue(runCatching { TokenManager.pause(pair.secret, pair.deviceId, 0, 6) }.isFailure)
+        assertTrue(runCatching { TokenManager.pause(pair.secret, pair.deviceId, TokenManager.MAX_PAUSE_MINUTES + 1, 7) }.isFailure)
+    }
 }
