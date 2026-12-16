@@ -1,0 +1,6 @@
+Material Icons Extended (AndroidX Compose), version 1.7.8.
+Copyright 2025 The Android Open Source Project (see individual files).
+The selected icons under shared/src/main/java/androidx/compose/material/icons/ are
+unmodified upstream Kotlin source files under the Apache License, Version 2.0.
+Source artifact: androidx.compose.material:material-icons-extended:1.7.8:sources
+https://dl.google.com/dl/android/maven2/androidx/compose/material/material-icons-extended/1.7.8/material-icons-extended-1.7.8-sources.jar
