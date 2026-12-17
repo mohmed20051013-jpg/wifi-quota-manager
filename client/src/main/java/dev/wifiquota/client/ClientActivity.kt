@@ -72,16 +72,16 @@ class ClientActivity : ComponentActivity() {
 
     /** One tap, then one system screen at a time until everything the app needs is granted. */
     private fun grantNext() {
-        val ready = Access.usage(this) && Access.location(this) && Access.accessibility(this) &&
-            Access.overlay(this) && Access.notifications(this) && Access.vpn(this)
+        val ready = Access.usage(this) && Access.location(this) && Access.vpn(this) && Access.accessibility(this) &&
+            Access.overlay(this) && Access.notifications(this)
         if (ready) return
         when {
             !Access.usage(this) -> Access.request(this, "usage")
             !Access.location(this) -> location.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+            !Access.vpn(this) -> runCatching { VpnService.prepare(this) }.getOrNull()?.let { consent.launch(it) }
             !Access.accessibility(this) -> Access.request(this, "accessibility")
             !Access.overlay(this) -> Access.request(this, "overlay")
             !Access.notifications(this) -> alerts.launch(Manifest.permission.POST_NOTIFICATIONS)
-            else -> runCatching { VpnService.prepare(this) }.getOrNull()?.let { consent.launch(it) }
         }
     }
 
@@ -102,6 +102,7 @@ class ClientActivity : ComponentActivity() {
         var token by remember { mutableStateOf("") }
         var recovery by remember { mutableStateOf("") }
         var showPair by remember { mutableStateOf(false) }
+        var accessDone by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(false) }
         LaunchedEffect(lockedEpoch) { if (page == "settings" || page == "recover") { page = "home"; showPair = false } }
         LaunchedEffect(scanned) { scanned?.let { token = it.take(160); page = "redeem"; scanned = null } }
@@ -110,8 +111,8 @@ class ClientActivity : ComponentActivity() {
         val current = plan
         when {
             page == "setup" && current == null -> {
-                val missing = !Access.usage(this) || !Access.location(this) || !Access.accessibility(this) || !Access.overlay(this)
-                if (missing) AccessScreen(busy) { grantNext() }
+                val canContinue = Access.usage(this) && Access.location(this)
+                if (!accessDone) AccessScreen(busy, canContinue, { accessDone = true }) { grantNext() }
                 else SetupForm(busy) { pin, ssid, mb ->
                     busy = true
                     scope.launch {
@@ -188,6 +189,7 @@ class ClientActivity : ComponentActivity() {
     @Composable private fun Home(plan: Plan, status: String, busy: Boolean, db: ClientStore, open: (String) -> Unit) {
         val scope = rememberCoroutineScope()
         val tunnelReady = Access.vpn(this)
+        val usageOk = Access.usage(this)
         Glass("الباقة الحالية", "الشبكة المستهدفة: ${plan.ssid}") {
             Gauge(plan.quota, plan.left)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -200,6 +202,7 @@ class ClientActivity : ComponentActivity() {
                 }
                 StatusPill(if (tunnelReady) "نفق محلي جاهز" else "إذن VPN مطلوب", if (tunnelReady) Mint else Orange)
             }
+            if (!usageOk) StatusPill("بدون عدّ: إحصائيات الاستخدام ممنوعة", Rose)
             Text(status, color = Aqua)
             if (plan.paused) Text("ينتهي الإيقاف المؤقت الساعة ${clock(plan.pausedUntil)}", color = Orange)
             Text("القياس تقريبي: Android يجمع حركة الواي فاي ولا يعطي عدادًا لكل اسم شبكة.", color = Mist,
@@ -216,17 +219,33 @@ class ClientActivity : ComponentActivity() {
         AccessScreen(busy) { grantNext() }
     }
 
-    @Composable private fun AccessScreen(busy: Boolean, grant: () -> Unit) {
+    @Composable private fun AccessScreen(busy: Boolean, canContinue: Boolean = false, next: (() -> Unit)? = null, grant: () -> Unit) {
         val usage = Access.usage(this); val location = Access.location(this); val access = Access.accessibility(this)
         val overlay = Access.overlay(this); val alerts = Access.notifications(this); val vpn = Access.vpn(this)
-        Glass("الصلاحيات", "اضغط الزر مرة لكل صلاحية يطلبها النظام. لا شيء يعمل عبر الحاسوب أو adb.") {
-            PermissionRow("إحصائيات الاستخدام", "لقراءة عداد الواي فاي من NetworkStatsManager.", usage) { Access.request(this@ClientActivity, "usage") }
-            PermissionRow("الموقع", "لازم لقراءة اسم الشبكة (SSID) فقط، لا يُستخدم للتتبع.", location) { grant() }
-            PermissionRow("إمكانية الوصول", "لرصد صفحات الحذف وإعدادات VPN وحمايتها.", access) { Access.request(this@ClientActivity, "accessibility") }
-            PermissionRow("العرض فوق التطبيقات", "لإظهار شاشة القفل الملونة.", overlay) { Access.request(this@ClientActivity, "overlay") }
-            PermissionRow("التنبيهات", "تنبيه 80٪ ونفاد الباقة.", alerts) { grant() }
-            PermissionRow("إذن VPN", "لإنشاء النفق المحلي الذي يحجب عند نفاد الرصيد.", vpn) { grant() }
+        Glass("الصلاحيات", "صلاحية واحدة لكل شاشة يطلبها النظام. لا شيء يعمل عبر الحاسوب أو adb.") {
+            Text("إن كان المفتاح مقفولًا أو ظهرت «هذه الخدمة معطّلة»: افتح معلومات التطبيق ← القائمة ⋮ ← «السماح بالإعدادات المقيّدة»، ثم عُد وأعد المحاولة. هذا شرط أندرويد لأي تطبيق لا يأتي من المتجر.",
+                color = Gold, style = MaterialTheme.typography.bodySmall)
+            ActionButton("فتح معلومات التطبيق (السماح بالإعدادات المقيّدة)", Icons.Rounded.Settings, accent = Lilac) {
+                Access.request(this@ClientActivity, "app")
+            }
+            PermissionRow("إحصائيات الاستخدام — مطلوبة", "لقراءة عداد الواي فاي من NetworkStatsManager. بدونها لا عدّ.", usage) {
+                Access.request(this@ClientActivity, "usage")
+            }
+            PermissionRow("الموقع — مطلوب", "لازم لقراءة اسم الشبكة (SSID) فقط، لا يُستخدم للتتبع.", location) { grant() }
+            PermissionRow("إذن VPN — مطلوب للحجب", "لإنشاء النفق المحلي الذي يحجب عند نفاد الرصيد.", vpn) { grant() }
+            PermissionRow("إمكانية الوصول — اختيارية", "لرصد صفحات الحذف وإعدادات VPN وحمايتها بشاشة القفل.", access) {
+                Access.request(this@ClientActivity, "accessibility")
+            }
+            PermissionRow("العرض فوق التطبيقات — اختياري", "لإظهار شاشة القفل فوق الإعدادات.", overlay) {
+                Access.request(this@ClientActivity, "overlay")
+            }
+            PermissionRow("التنبيهات — اختيارية", "تنبيه 80٪ ونفاد الباقة.", alerts) { grant() }
             ActionButton("منح الصلاحيات المتبقية", Icons.Rounded.Tune, enabled = !busy, accent = Gold) { grant() }
+            if (next != null) {
+                ActionButton("متابعة إلى إعداد المشرف", Icons.Rounded.LockOpen, enabled = canContinue && !busy, accent = Aqua) { next() }
+                if (!canContinue) Text("المتابعة تحتاج إحصائيات الاستخدام والموقع فقط؛ الباقي يمكن إكماله لاحقًا.",
+                    color = Mist, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 
